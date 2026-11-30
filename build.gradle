@@ -4,3 +4,40 @@ plugins {
     id 'com.android.library' version '7.3.1' apply false
     id 'org.jetbrains.kotlin.android' version '1.7.20' apply false
 }
+
+// GHSA-3cqm-mf7h-prrj (CVE-2021-0341) affects OkHttp below 4.9.2.
+// Retrofit 2.12.0 requests 3.14.9. 4.12.1 is the newest 4.x on Maven Central.
+subprojects {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            if (details.requested.group == 'com.squareup.okhttp3' && details.requested.name == 'okhttp') {
+                def requested = details.requested.version
+                if (requested != null && versionBelow(requested, '4.9.2')) {
+                    details.useVersion '4.12.1'
+                    details.because 'GHSA-3cqm-mf7h-prrj CVE-2021-0341 fixed in 4.9.2; also covers GHSA-4hc2-jh7r-wrc3'
+                }
+            }
+        }
+    }
+}
+
+def versionBelow(String version, String floor) {
+    def normalize = { String value ->
+        def core = value.split('-', 2)[0]
+        def parts = core.tokenize('.')
+        def nums = []
+        for (int i = 0; i < 3; i++) {
+            def raw = i < parts.size() ? parts[i] : '0'
+            nums << (raw.isInteger() ? raw.toInteger() : 0)
+        }
+        return nums
+    }
+    def left = normalize(version)
+    def right = normalize(floor)
+    for (int i = 0; i < 3; i++) {
+        if (left[i] != right[i]) {
+            return left[i] < right[i]
+        }
+    }
+    return false
+}

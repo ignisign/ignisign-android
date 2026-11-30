@@ -86,6 +86,8 @@ class IgnisignAndroid: WebView, IJSEventListener {
     private val debug = false
 
     // Checked by the JS bridge. Only the origin-checked main-frame listener receives it.
+    // Volatile: written on the UI thread, read on the WebView JavaBridge thread.
+    @Volatile
     private var bridgeToken: String? = null
 
     private val ignisignHost = Regex("^([a-z0-9-]+\\.)*ignisign\\.io$")
@@ -438,7 +440,7 @@ class IgnisignAndroid: WebView, IJSEventListener {
             val host = uri.host
             if (!uri.isHierarchical) false
             else if (!uri.userInfo.isNullOrEmpty()) false
-            else if (scheme == null || !scheme.equalsIgnoreCase("https")) false
+            else if (scheme == null || !scheme.equals("https", ignoreCase = true)) false
             else if (host == null) false
             else ignisignHost.matches(host.toLowerCase(Locale.US))
         } catch (ignored: Exception) {

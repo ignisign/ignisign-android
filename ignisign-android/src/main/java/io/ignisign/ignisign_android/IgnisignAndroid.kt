@@ -3,6 +3,7 @@ package io.ignisign.ignisign_android
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import android.content.Context
+import android.os.Build
 import android.util.AttributeSet
 import android.util.Log
 import android.webkit.*
@@ -11,6 +12,9 @@ import io.ignisign.ignisign_android.public.IgnisignDocumentPrivateFileDto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Locale
 
 data class IgnisignSignatureSessionDimensions (
     var width: String,
@@ -59,7 +63,6 @@ data class IgnisignInitParams (
 class IgnisignAndroid: WebView, IJSEventListener {
     private val TAG: String = "IgnisignAndroid"
     private val IGNISIGN_CLIENT_SIGN_URL = "https://sign.ignisign.io"
-    private val IGNISIGN_ROOT_DOMAIN = "ignisign.io"
 
     lateinit var appId: String
     lateinit var env: IgnisignApplicationEnv
@@ -81,6 +84,11 @@ class IgnisignAndroid: WebView, IJSEventListener {
     // SECURITY: Debug should be controlled by BuildConfig, not hardcoded
     // For now set to false to prevent production logging
     private val debug = false
+
+    // Checked by the JS bridge. Only the origin-checked main-frame listener receives it.
+    private var bridgeToken: String? = null
+
+    private val ignisignHost = Regex("^([a-z0-9-]+\\.)*ignisign\\.io$")
 
     constructor(context: Context) : super(context) {}
     constructor(context: Context, attrs: AttributeSet) : super(context, attrs) {}
@@ -108,8 +116,17 @@ class IgnisignAndroid: WebView, IJSEventListener {
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
+        @Suppress("DEPRECATION")
+        settings.allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        settings.allowUniversalAccessFromFileURLs = false
+        settings.javaScriptCanOpenWindowsAutomatically = false
+        settings.setSupportMultipleWindows(false)
         settings.setGeolocationEnabled(false)
-        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.safeBrowsingEnabled = true
+        }
         
         // Redact sensitive params from logs
         val safeParams = initParams.copy(
@@ -130,6 +147,7 @@ class IgnisignAndroid: WebView, IJSEventListener {
         this.dimensions = initParams.dimensions
 
         this.ignisignClientSignUrl = IGNISIGN_CLIENT_SIGN_URL
+        bridgeToken = newBridgeToken()
 
         val signatureSessionLink = getUrlSessionLink(signatureRequestId, signerId, signatureSessionToken, signerAuthToken, displayOptions)
 
@@ -143,27 +161,27 @@ class IgnisignAndroid: WebView, IJSEventListener {
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                // SECURITY: Keep top-level navigation on IgniSign domains. Sub-frames
-                // (embedded viewers / identity providers) are not filtered here.
-                val url = request?.url?.toString() ?: ""
-                if (request?.isForMainFrame == true && url.isNotEmpty() && !isAllowedUrl(url)) {
-                    debugPrint("Navigation outside IgniSign domains handed to external browser")
-                    openExternally(url)
-                    return true
+                // API 24+. Do not delegate to super: its default calls the String
+                // overload, which cannot tell a subframe from the main frame.
+                // Subframes stay unfiltered so embedded identity providers can load.
+                val url = request?.url?.toString() ?: return true
+                if (request.isForMainFrame) {
+                    return handleMainFrameNavigation(url)
                 }
-                return super.shouldOverrideUrlLoading(view, request)
+                return false
+            }
+
+            @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+            @Deprecated("Deprecated in API 24. Required for API 21-23, which have no frame flag.")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                if (url == null || url.isEmpty()) return true
+                return handleMainFrameNavigation(url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-
-                loadUrl("javascript:(function() {" +
-                        "function receiveMessage(event) {\n" +
-                        "if (!/^https:\\/\\/([a-z0-9-]+\\.)*ignisign\\.io$/.test(event.origin)) { return; }\n" +
-                        "AndroidInterface.onMessageReceived(JSON.stringify(event.data));\n" +
-                        "}" +
-                        "window.addEventListener(\"message\", receiveMessage, false);"+
-                        "})()")
+                if (url == null || !isAllowedUrl(url)) return
+                injectOriginCheckedBridge()
             }
         }
 
@@ -172,6 +190,10 @@ class IgnisignAndroid: WebView, IJSEventListener {
         val jsInterface = JavaScriptInterface()
         jsInterface.listener = this
         addJavascriptInterface(jsInterface, "AndroidInterface")
+        if (!isAllowedUrl(signatureSessionLink)) {
+            debugPrint("refusing to open a session URL outside IgniSign")
+            return
+        }
         loadUrl(signatureSessionLink)
     }
 
@@ -189,17 +211,18 @@ class IgnisignAndroid: WebView, IJSEventListener {
     }
 
     private class JavaScriptInterface {
-        private val TAG: String? = "JSInterface"
         lateinit var listener: IJSEventListener
         @JavascriptInterface
-        fun onMessageReceived(message: String) {
-            if (listener != null) {
-                listener.handleEvent(message)
-            }
+        fun onMessageReceived(token: String?, message: String?) {
+            val host = listener as? IgnisignAndroid ?: return
+            if (!host.bridgeTokenMatches(token)) return
+            if (message == null || message.isEmpty()) return
+            host.handleEvent(message)
         }
     }
 
     override fun handleEvent(message: String) {
+        try {
         val args = jsonToMap(message)
         debugPrint("trace webview : map args : " + args)
         if (args.containsKey("type") && args.containsKey("data")) {
@@ -283,6 +306,9 @@ class IgnisignAndroid: WebView, IJSEventListener {
                 signatureRequestId
             )
         }
+        } catch (ignored: Exception) {
+            debugPrint("rejected bridge message")
+        }
     }
 
     private fun managePrivateFileInfoProvisioning(action: IgnisignBroadcastableActionPrivateFileRequestDto) { //Ignisign Broadcastble Action
@@ -346,25 +372,78 @@ class IgnisignAndroid: WebView, IJSEventListener {
     }
 
     private fun getUrlSessionLink(signatureRequestId: String, signerId: String, signatureSessionToken: String, signerAuthSecret: String, displayOptions: IgnisignJSSignatureSessionsDisplayOptions): String {
-        return "${this.ignisignClientSignUrl}/signature-requests/${signatureRequestId}/signers/${signerId}/sign?token=${signatureSessionToken}&signerSecret=${signerAuthSecret}&${displayOptions.convertToQueryString()}"
+        val requestId = android.net.Uri.encode(signatureRequestId)
+        val signer = android.net.Uri.encode(signerId)
+        val token = android.net.Uri.encode(signatureSessionToken)
+        val secret = android.net.Uri.encode(signerAuthSecret)
+        return "${this.ignisignClientSignUrl}/signature-requests/$requestId/signers/$signer/sign?token=$token&signerSecret=$secret&${displayOptions.convertToQueryString()}"
+    }
+
+    private fun newBridgeToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val hex = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            hex.append("%02x".format(b))
+        }
+        return hex.toString()
+    }
+
+    private fun bridgeTokenMatches(presented: String?): Boolean {
+        val expected = bridgeToken ?: return false
+        if (presented == null) return false
+        return MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8),
+            presented.toByteArray(Charsets.UTF_8)
+        )
     }
 
     /**
-     * SECURITY: Validates that a URL is allowed to be loaded in the WebView
-     * Only allows navigation to the configured Ignisign client sign URL domain
+     * Installs the postMessage forwarder in the main frame. The token stays in that
+     * closure, so a cross-origin iframe that can see AndroidInterface still cannot use it.
+     */
+    private fun injectOriginCheckedBridge() {
+        val token = bridgeToken ?: return
+        val script = "(function(){" +
+            "if(window.__ignisignBridgeInstalled)return;" +
+            "window.__ignisignBridgeInstalled=true;" +
+            "var bridgeToken='" + token + "';" +
+            "function receiveMessage(event){" +
+            "if(!/^https:\\/\\/([a-z0-9-]+\\.)*ignisign\\.io$/.test(event.origin))return;" +
+            "AndroidInterface.onMessageReceived(bridgeToken, JSON.stringify(event.data));" +
+            "}" +
+            "window.addEventListener('message', receiveMessage, false);" +
+            "})();"
+        evaluateJavascript(script, null)
+    }
+
+    /**
+     * @return true when the WebView must not load [url].
+     */
+    private fun handleMainFrameNavigation(url: String): Boolean {
+        if (isAllowedUrl(url)) return false
+        openExternally(url)
+        return true
+    }
+
+    /**
+     * SECURITY: HTTPS ignisign.io hosts only. Rejects userinfo and control characters
+     * so a crafted authority cannot widen the allowlist.
      */
     private fun isAllowedUrl(url: String): Boolean {
-        try {
+        if (url.any { it.isISOControl() }) return false
+        return try {
             val uri = android.net.Uri.parse(url)
-            if (uri.scheme?.lowercase() != "https") return false
-            val host = uri.host?.lowercase() ?: return false
-            val signHost = android.net.Uri.parse(ignisignClientSignUrl).host?.lowercase()
-            return host == signHost ||
-                host == IGNISIGN_ROOT_DOMAIN ||
-                host.endsWith(".$IGNISIGN_ROOT_DOMAIN")
-        } catch (e: Exception) {
-            debugPrint("Error parsing URL for validation: " + e.message)
-            return false
+            val scheme = uri.scheme
+            val host = uri.host
+            if (!uri.isHierarchical) false
+            else if (!uri.userInfo.isNullOrEmpty()) false
+            else if (scheme == null || !scheme.equalsIgnoreCase("https")) false
+            else if (host == null) false
+            else ignisignHost.matches(host.toLowerCase(Locale.US))
+        } catch (ignored: Exception) {
+            debugPrint("Error parsing URL for validation")
+            false
         }
     }
 
@@ -373,15 +452,18 @@ class IgnisignAndroid: WebView, IJSEventListener {
      */
     private fun openExternally(url: String) {
         try {
+            if (url.any { it.isISOControl() }) return
             val uri = android.net.Uri.parse(url)
-            val scheme = uri.scheme?.lowercase()
+            if (!uri.isHierarchical) return
+            if (!uri.userInfo.isNullOrEmpty()) return
+            val scheme = uri.scheme?.toLowerCase(Locale.US) ?: return
             if (scheme != "https" && scheme != "http") return
             val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
             intent.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
             intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
-        } catch (e: Exception) {
-            debugPrint("Unable to open URL externally: " + e.message)
+        } catch (ignored: Exception) {
+            debugPrint("Unable to open URL externally")
         }
     }
 

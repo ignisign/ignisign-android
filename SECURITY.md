@@ -21,8 +21,8 @@ This document outlines security best practices when integrating the IgniSign And
 - The example app is HTTPS-only in release builds; cleartext to localhost/emulator/ngrok development hosts is allowed only in its debug build (`ignisign-example/src/debug/res/xml/network_security_config.xml`)
 
 ### 4. WebView Security
-- Top-level WebView navigation is restricted to HTTPS `ignisign.io` hosts; other http(s) links open in the external browser
-- Bridge messages are only accepted from `https://*.ignisign.io` origins, and `OPEN_URL` requests are validated the same way
+- Top-level WebView navigation is restricted to HTTPS `ignisign.io` hosts; other http(s) links open in the external browser. API 21–23 cannot tell frames apart, so that allowlist applies to every navigation there.
+- The native bridge accepts a message only when it carries the per-session token held by the origin-checked listener (`https://*.ignisign.io`). Embedded third-party frames cannot invoke it. `OPEN_URL` targets use the same HTTPS allowlist.
 - Sensitive parameters are redacted from debug logs
 
 ### 5. Backup and Data Extraction
@@ -34,7 +34,7 @@ This document outlines security best practices when integrating the IgniSign And
 - [ ] Remove hardcoded credentials from example code
 - [ ] Implement secure token storage (Android Keystore or EncryptedSharedPreferences)
 - [ ] Fetch credentials from your secure backend API
-- [ ] Remove development domain exceptions from `network_security_config.xml` for production
+- [ ] Keep cleartext exceptions in the example debug network security config only; release builds stay HTTPS-only
 - [ ] Implement token refresh mechanism
 - [ ] Add certificate pinning for critical API endpoints (recommended)
 - [ ] Enable ProGuard/R8 obfuscation for release builds

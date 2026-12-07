@@ -16,6 +16,66 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 
+private val ignisignHost = Regex("^([a-z0-9-]+\\.)*ignisign\\.io$")
+
+/**
+ * HTTPS hosts under ignisign.io, read from the raw authority.
+ *
+ * Android 8.0 and older [android.net.Uri.getHost] / [android.net.Uri.getUserInfo]
+ * disagree on an authority that has both userinfo and a port. An OPEN_URL
+ * bridge message such as `https://ignisign.io:443@evil.example/` could then
+ * pass the allowlist while the WebView loaded the foreign host. Userinfo is
+ * rejected, and the host must match [ignisignHost] exactly.
+ */
+internal fun isIgnisignHttpsUrl(url: String): Boolean {
+    if (url.isEmpty() || url.any { it.isISOControl() || it == ' ' }) return false
+    val schemeSep = url.indexOf(':')
+    if (schemeSep != 5 || !url.regionMatches(0, "https", 0, 5, ignoreCase = true)) return false
+    if (!url.startsWith("://", schemeSep)) return false
+
+    val authStart = schemeSep + 3
+    var authEnd = url.length
+    for (i in authStart until url.length) {
+        val c = url[i]
+        if (c == '/' || c == '?' || c == '#') {
+            authEnd = i
+            break
+        }
+    }
+    if (authEnd == authStart) return false
+
+    var hostEnd = authEnd
+    var portStart = -1
+    for (i in authStart until authEnd) {
+        val c = url[i]
+        if (c == ':') {
+            if (portStart != -1) return false
+            hostEnd = i
+            portStart = i + 1
+            continue
+        }
+        val inHost = portStart == -1
+        val allowed = if (inHost) {
+            c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '.' || c == '-'
+        } else {
+            c in '0'..'9'
+        }
+        if (!allowed) return false
+    }
+    if (hostEnd == authStart) return false
+
+    if (portStart != -1) {
+        if (portStart >= authEnd || url[portStart] == '0') return false
+        var port = 0
+        for (i in portStart until authEnd) {
+            port = port * 10 + (url[i] - '0')
+            if (port > 65535) return false
+        }
+    }
+
+    return ignisignHost.matches(url.substring(authStart, hostEnd).lowercase(Locale.US))
+}
+
 data class IgnisignSignatureSessionDimensions (
     var width: String,
     var height: String
@@ -89,8 +149,6 @@ class IgnisignAndroid: WebView, IJSEventListener {
     // Volatile: written on the UI thread, read on the WebView JavaBridge thread.
     @Volatile
     private var bridgeToken: String? = null
-
-    private val ignisignHost = Regex("^([a-z0-9-]+\\.)*ignisign\\.io$")
 
     constructor(context: Context) : super(context) {}
     constructor(context: Context, attrs: AttributeSet) : super(context, attrs) {}
@@ -182,7 +240,7 @@ class IgnisignAndroid: WebView, IJSEventListener {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (url == null || !isAllowedUrl(url)) return
+                if (url == null || !isIgnisignHttpsUrl(url)) return
                 injectOriginCheckedBridge()
             }
         }
@@ -192,7 +250,7 @@ class IgnisignAndroid: WebView, IJSEventListener {
         val jsInterface = JavaScriptInterface()
         jsInterface.listener = this
         addJavascriptInterface(jsInterface, "AndroidInterface")
-        if (!isAllowedUrl(signatureSessionLink)) {
+        if (!isIgnisignHttpsUrl(signatureSessionLink)) {
             debugPrint("refusing to open a session URL outside IgniSign")
             return
         }
@@ -254,7 +312,7 @@ class IgnisignAndroid: WebView, IJSEventListener {
                 val url = data["url"] as? String
                 if (url != null) {
                     // SECURITY: never load javascript:/file:/foreign URLs requested via postMessage
-                    if (isAllowedUrl(url)) {
+                    if (isIgnisignHttpsUrl(url)) {
                         post { loadUrl(url) }
                     } else {
                         openExternally(url)
@@ -423,30 +481,9 @@ class IgnisignAndroid: WebView, IJSEventListener {
      * @return true when the WebView must not load [url].
      */
     private fun handleMainFrameNavigation(url: String): Boolean {
-        if (isAllowedUrl(url)) return false
+        if (isIgnisignHttpsUrl(url)) return false
         openExternally(url)
         return true
-    }
-
-    /**
-     * SECURITY: HTTPS ignisign.io hosts only. Rejects userinfo and control characters
-     * so a crafted authority cannot widen the allowlist.
-     */
-    private fun isAllowedUrl(url: String): Boolean {
-        if (url.any { it.isISOControl() }) return false
-        return try {
-            val uri = android.net.Uri.parse(url)
-            val scheme = uri.scheme
-            val host = uri.host
-            if (!uri.isHierarchical) false
-            else if (!uri.userInfo.isNullOrEmpty()) false
-            else if (scheme == null || !scheme.equals("https", ignoreCase = true)) false
-            else if (host == null) false
-            else ignisignHost.matches(host.toLowerCase(Locale.US))
-        } catch (ignored: Exception) {
-            debugPrint("Error parsing URL for validation")
-            false
-        }
     }
 
     /**

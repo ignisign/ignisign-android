@@ -22,18 +22,18 @@ private val ignisignHost = Regex("^([a-z0-9-]+\\.)*ignisign\\.io$")
  * HTTPS hosts under ignisign.io, read from the raw authority.
  *
  * Android 8.0 and older [android.net.Uri.getHost] / [android.net.Uri.getUserInfo]
- * disagree on an authority that has both userinfo and a port. An OPEN_URL
- * bridge message such as `https://ignisign.io:443@evil.example/` could then
- * pass the allowlist while the WebView loaded the foreign host. Userinfo is
- * rejected, and the host must match [ignisignHost] exactly.
+ * disagree on an authority that has both userinfo and a port. On API 21–26,
+ * `https://@sign.ignisign.io:1@evil.example/` got through and the WebView
+ * loaded the foreign host. Any userinfo is rejected, and the host must
+ * match [ignisignHost] exactly. The scheme is lowercased with [Locale.US]
+ * so U+017F (long s) cannot stand in for "s".
  */
 internal fun isIgnisignHttpsUrl(url: String): Boolean {
-    if (url.isEmpty() || url.any { it.isISOControl() || it == ' ' }) return false
-    val schemeSep = url.indexOf(':')
-    if (schemeSep != 5 || !url.regionMatches(0, "https", 0, 5, ignoreCase = true)) return false
-    if (!url.startsWith("://", schemeSep)) return false
+    if (url.isEmpty() || url.any { it.isISOControl() }) return false
+    if (url.length < 5 || url.substring(0, 5).lowercase(Locale.US) != "https") return false
+    if (!url.startsWith("://", 5)) return false
 
-    val authStart = schemeSep + 3
+    val authStart = 8
     var authEnd = url.length
     for (i in authStart until url.length) {
         val c = url[i]

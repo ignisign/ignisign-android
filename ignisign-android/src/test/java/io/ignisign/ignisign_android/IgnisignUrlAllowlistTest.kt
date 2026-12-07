@@ -6,9 +6,9 @@ import org.junit.Test
 
 /**
  * JVM test of the raw-authority allowlist. The check does not call
- * android.net.Uri, so Robolectric is not required. The userinfo-and-port
- * cases are the ones Uri.getHost()/getUserInfo() accept on Android 8.0
- * and older while the WebView loads a different host.
+ * android.net.Uri, so Robolectric is not required. On API 21–26,
+ * `https://@sign.ignisign.io:1@evil.example/` got through
+ * Uri.getHost()/getUserInfo() while the WebView loaded a different host.
  */
 class IgnisignUrlAllowlistTest {
     @Test
@@ -26,6 +26,7 @@ class IgnisignUrlAllowlistTest {
         )
         assertTrue(isIgnisignHttpsUrl("https://sign.ignisign.io/path?next=https://evil.example"))
         assertTrue(isIgnisignHttpsUrl("https://sign.ignisign.io#@evil.example"))
+        assertTrue(isIgnisignHttpsUrl("https://sign.ignisign.io/a b"))
     }
 
     @Test
@@ -40,10 +41,13 @@ class IgnisignUrlAllowlistTest {
         assertFalse(isIgnisignHttpsUrl("https:///sign.ignisign.io"))
         assertFalse(isIgnisignHttpsUrl("https://sign.ignisign.io."))
         assertFalse(isIgnisignHttpsUrl(" https://sign.ignisign.io"))
+        assertFalse(isIgnisignHttpsUrl("httpſ://sign.ignisign.io/"))
     }
 
     @Test
     fun rejectsUserinfoThatOldUriParsingMisses() {
+        // https://@sign.ignisign.io:1@evil.example/ got through on API 21–26.
+        assertFalse(isIgnisignHttpsUrl("https://@sign.ignisign.io:1@evil.example/"))
         assertFalse(isIgnisignHttpsUrl("https://ignisign.io:443@evil.example/"))
         assertFalse(isIgnisignHttpsUrl("https://sign.ignisign.io:443@evil.example/path"))
         assertFalse(isIgnisignHttpsUrl("https://user:pass@sign.ignisign.io/"))

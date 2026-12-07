@@ -21,3 +21,8 @@
     public static *** v(...);
     public static *** i(...);
 }
+
+# Gson sets these fields by reflection. R8 otherwise removes the Kotlin
+# data-class fields, and a release build delivers contracts with no ids or tokens.
+-keep class io.ignisign.example_android.ContractContext { <fields>; }
+-keep class io.ignisign.example_android.User { <fields>; }

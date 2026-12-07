@@ -19,10 +19,13 @@ android {
         versionName "1.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles 'consumer-rules.pro'
     }
 
     buildTypes {
         release {
+            // Libraries must not obfuscate their own public API: the host app runs R8
+            // and picks up consumer-rules.pro (keeps the WebView JS bridge).
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -41,8 +44,10 @@ dependencies {
     implementation 'androidx.core:core-ktx:1.7.0'
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
-    implementation("com.squareup.okhttp3:okhttp:4.9.0")
-    implementation 'com.google.code.gson:gson:2.8.6'
+    // 4.12.1 pulls Okio 3.6.0, which fixes CVE-2023-3635.
+    implementation("com.squareup.okhttp3:okhttp:4.12.1")
+    // 2.11.0 is past CVE-2022-25647. 2.15.0's error_prone_annotations breaks AGP 7.3.1 D8.
+    implementation 'com.google.code.gson:gson:2.11.0'
 
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'

@@ -334,3 +334,5 @@ $RECYCLE.BIN/
 *.lnk
 
 # End of https://www.gitignore.io/api/java,linux,macos,windows,android,intellij,androidstudio
+# Gradle wrapper bootstrap. The *.jar rule above would ignore this file.
+!/gradle/wrapper/gradle-wrapper.jar
